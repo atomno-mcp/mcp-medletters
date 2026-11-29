@@ -1,0 +1,44 @@
+name: Publish to MCP Registry
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Verify release version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(jq -er '.version' server.json)
+          [ "$RELEASE_TAG" = "v$version" ]
+          [ "$(jq -er '.packages[0].version' server.json)" = "$version" ]
+
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+
+      - name: Authenticate through GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish to MCP Registry
+        run: |
+          rc=0
+          output=$(./mcp-publisher publish 2>&1) || rc=$?
+          printf '%s\n' "$output"
+          if [ "$rc" -eq 0 ]; then
+            exit 0
+          fi
+          if printf '%s\n' "$output" | grep -qiE 'duplicate version|cannot publish duplicate'; then
+            echo "::notice title=Already published::This version is already in the MCP Registry"
+            exit 0
+          fi
+          exit "$rc"

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://glama.ai/mcp/schemas/server.json",
+  "maintainers": [
+    "atomnos"
+  ],
+  "name": "mcp-medletters",
+  "description": "Compare Roszdravnadzor medical-device safety letters by exact registration number."
+}
