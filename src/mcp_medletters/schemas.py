@@ -36,14 +36,18 @@ RuNumber = Annotated[str, Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]
 
 class Request(ContractModel):
     schema_version: Literal["medletter-delivery-request/v1"] = "medletter-delivery-request/v1"
-    before_version: Literal["20260901"] = BEFORE_VERSION
-    after_version: Literal["20261001"] = AFTER_VERSION
+    before_version: Literal["20260901"] = Field(
+        default=BEFORE_VERSION, description="Ранний выпуск Росздравнадзора от 1 сентября 2026 года."
+    )
+    after_version: Literal["20261001"] = Field(
+        default=AFTER_VERSION, description="Поздний выпуск Росздравнадзора от 1 октября 2026 года."
+    )
     ru_numbers: Annotated[
         list[RuNumber],
         Field(
             min_length=1,
             max_length=MAX_ROWS,
-            description="Полные номера регистрационных удостоверений.",
+            description="Разные полные номера регистрационных удостоверений, включая их префиксы.",
         ),
     ]
 
@@ -58,6 +62,21 @@ class Request(ContractModel):
         if len(set(numbers)) != len(numbers):
             raise ValueError("укажите разные номера РУ")
         return numbers
+
+
+class ContractDescription(ContractModel):
+    source_id: str
+    source: str
+    source_url: str
+    before_version: str
+    after_version: str
+    max_ru_numbers: int
+    max_ru_number_length: int
+    matching: str
+    limitations: list[str]
+    path: str
+    max_body_bytes: int
+    requires_api_key_for_query: bool
 
 
 class Snapshot(ContractModel):

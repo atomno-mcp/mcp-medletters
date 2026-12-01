@@ -153,8 +153,14 @@ async def test_real_client_over_stdio(samples):
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 assert set(tools) == {TOOL, "describe_contract"}
                 assert tools[TOOL].outputSchema is not None
+                assert tools[TOOL].inputSchema["properties"]["request"]["description"]
+                assert tools[TOOL].inputSchema["properties"]["idempotency_key"]["description"]
+                contract_schema = tools["describe_contract"].outputSchema
+                assert contract_schema is not None
+                assert contract_schema["additionalProperties"] is False
                 contract = await session.call_tool("describe_contract")
                 assert not contract.isError and contract.structuredContent["path"] == PATH
+                assert set(contract_schema["required"]) == set(contract.structuredContent)
                 if positive:
                     bad = await session.call_tool(TOOL, {"request": {}})
                     assert bad.isError and not requests
