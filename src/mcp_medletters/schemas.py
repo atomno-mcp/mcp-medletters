@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_ROWS = 100
 OperationKey = Annotated[
@@ -34,13 +35,24 @@ MAX_IDENTIFIER_LENGTH = 256
 RuNumber = Annotated[str, Field(min_length=1, max_length=MAX_IDENTIFIER_LENGTH)]
 
 
+def _check_snapshot_date(value: str) -> str:
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise ValueError("Укажите существующую календарную дату выпуска в формате YYYYMMDD.") from None
+    return value
+
+
+SnapshotVersion = Annotated[str, Field(pattern=r"^[0-9]{8}$"), AfterValidator(_check_snapshot_date)]
+
+
 class Request(ContractModel):
     schema_version: Literal["medletter-delivery-request/v1"] = "medletter-delivery-request/v1"
-    before_version: Literal["20260901"] = Field(
-        default=BEFORE_VERSION, description="Ранний выпуск Росздравнадзора от 1 сентября 2026 года."
+    before_version: SnapshotVersion = Field(
+        default=BEFORE_VERSION, description="ID раннего выпуска Росздравнадзора в формате YYYYMMDD."
     )
-    after_version: Literal["20261001"] = Field(
-        default=AFTER_VERSION, description="Поздний выпуск Росздравнадзора от 1 октября 2026 года."
+    after_version: SnapshotVersion = Field(
+        default=AFTER_VERSION, description="ID позднего выпуска Росздравнадзора в формате YYYYMMDD."
     )
     ru_numbers: Annotated[
         list[RuNumber],
@@ -50,6 +62,12 @@ class Request(ContractModel):
             description="Разные полные номера регистрационных удостоверений, включая их префиксы.",
         ),
     ]
+
+    @model_validator(mode="after")
+    def _order_snapshots(self) -> Request:
+        if self.before_version >= self.after_version:
+            raise ValueError("before_version должна предшествовать after_version.")
+        return self
 
     @field_validator("ru_numbers")
     @classmethod

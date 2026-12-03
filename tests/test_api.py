@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 from uuid import UUID, uuid4
 
@@ -12,6 +13,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from pydantic import SecretStr, ValidationError
 
+import mcp_medletters
 from mcp_medletters.client import PATH, ApiClient
 from mcp_medletters.config import PREFIX, Settings
 from mcp_medletters.errors import DeliveryError
@@ -19,6 +21,7 @@ from mcp_medletters.schemas import Request, Response
 
 TEST_KEY = "atn_mock_test_only"
 TOOL = "compare_safety_letters"
+PACKAGE_PATH = str(Path(mcp_medletters.__file__).resolve().parents[1])
 
 
 @pytest.fixture
@@ -109,8 +112,13 @@ def test_verification_flags_keep_json_boolean_contract(samples, schema_mode):
         assert properties[field]["const"] is True
 
 
-async def test_real_client_over_stdio(samples):
+@pytest.mark.parametrize("new_versions", [False, True], ids=["original", "explicit-new"])
+async def test_real_client_over_stdio(samples, new_versions):
     request, expected = samples
+    if new_versions:
+        request = {**request, "before_version": "20261101", "after_version": "20261201"}
+        expected["source_before"]["version"] = request["before_version"]
+        expected["source_after"]["version"] = request["after_version"]
     requests = []
     recorded_billing = set()
 
@@ -143,13 +151,18 @@ async def test_real_client_over_stdio(samples):
         parameters = StdioServerParameters(
             command=sys.executable,
             args=["-m", "mcp_medletters.server"],
-            env={f"{PREFIX}_API_KEY": api_key, f"{PREFIX}_BASE_URL": endpoint, "PYTHONUTF8": "1"},
+            env={
+                f"{PREFIX}_API_KEY": api_key,
+                f"{PREFIX}_BASE_URL": endpoint,
+                "PYTHONPATH": PACKAGE_PATH,
+                "PYTHONUTF8": "1",
+            },
         )
         async with stdio_client(parameters) as (reader, writer):
             async with ClientSession(reader, writer) as session:
                 identity = await session.initialize()
                 assert identity.serverInfo.name == "mcp-medletters"
-                assert identity.serverInfo.version == "0.1.0"
+                assert identity.serverInfo.version == mcp_medletters.__version__
                 tools = {tool.name: tool for tool in (await session.list_tools()).tools}
                 assert set(tools) == {TOOL, "describe_contract"}
                 assert tools[TOOL].outputSchema is not None
@@ -161,6 +174,11 @@ async def test_real_client_over_stdio(samples):
                 contract = await session.call_tool("describe_contract")
                 assert not contract.isError and contract.structuredContent["path"] == PATH
                 assert set(contract_schema["required"]) == set(contract.structuredContent)
+                assert contract.structuredContent["before_version"] == "20260901"
+                assert contract.structuredContent["after_version"] == "20261001"
+                assert "list_sector_source_versions" in " ".join(
+                    contract.structuredContent["limitations"]
+                )
                 if positive:
                     bad = await session.call_tool(TOOL, {"request": {}})
                     assert bad.isError and not requests
@@ -302,10 +320,22 @@ async def test_body_size_limit_before_transport():
         {"ru_numbers": ["line\nbreak"]},
         {"ru_numbers": ["duplicate", "duplicate"]},
         {"ru_numbers": ["https://example.invalid"]},
-        {"before_version": "20260801"},
+        {"before_version": "2026-09-01"},
+        {"before_version": 20260901},
+        {"before_version": "20260229"},
+        {"before_version": "20261001"},
+        {"before_version": "20261101"},
     ],
 )
 def test_product_specific_input_validation(samples, patch):
     doc = {**samples[0], **patch}
     with pytest.raises(ValidationError):
         Request.model_validate(doc)
+
+
+def test_snapshot_ids_allow_explicit_dates_and_keep_defaults(samples):
+    baseline = samples[0]
+    without_ids = {key: value for key, value in baseline.items() if not key.endswith("_version")}
+    assert Request.model_validate(without_ids).model_dump() == baseline
+    explicit = {**baseline, "before_version": "20261101", "after_version": "20261201"}
+    assert Request.model_validate(explicit).model_dump() == explicit
