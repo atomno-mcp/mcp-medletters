@@ -7,7 +7,7 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
@@ -73,6 +73,10 @@ async def compare_safety_letters(
         OperationKey | None,
         Field(description="UUIDv4 исходной операции для повтора. По умолчанию создаётся новый."),
     ] = None,
+    billing_source: Annotated[
+        Literal["package"] | None,
+        Field(description="Укажите package, если пользователь явно выбрал предоплаченный пакет."),
+    ] = None,
 ) -> dict[str, Any]:
     """Найти письма Росздравнадзора о безопасности медизделий по 1–100 разным полным номерам РУ.
 
@@ -87,7 +91,7 @@ async def compare_safety_letters(
     """
     client = ctx.lifespan_context["api"]
     try:
-        result = await client.query(request, idempotency_key)
+        result = await client.query(request, idempotency_key, billing_source=billing_source)
     except DeliveryError as exc:
         raise ToolError(str(exc)) from None
     return result.model_dump(mode="json", exclude_unset=True)

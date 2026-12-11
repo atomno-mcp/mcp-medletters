@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -58,7 +59,13 @@ class ApiClient:
     async def aclose(self) -> None:
         await self._http.aclose()
 
-    async def query(self, request: Request, idempotency_key: str | None = None) -> Response:
+    async def query(
+        self,
+        request: Request,
+        idempotency_key: str | None = None,
+        *,
+        billing_source: Literal["package"] | None = None,
+    ) -> Response:
         if self._api_key is None:
             raise DeliveryError(f"missing_api_key. Задайте {PREFIX}_API_KEY для этой услуги.")
         try:
@@ -71,11 +78,14 @@ class ApiClient:
             raise DeliveryError("request_too_large. Максимум 65536 байт JSON UTF-8.")
 
         operation = idempotency_key or str(uuid4())
+        headers = {"Content-Type": "application/json", "Idempotency-Key": operation}
+        if billing_source is not None:
+            headers["X-Atomno-Billing-Source"] = billing_source
         try:
             reply = await self._http.post(
                 PATH,
                 content=body,
-                headers={"Content-Type": "application/json", "Idempotency-Key": operation},
+                headers=headers,
             )
         except httpx.TimeoutException:
             raise DeliveryError(

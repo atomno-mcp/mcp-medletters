@@ -121,11 +121,16 @@ async def test_real_client_over_stdio(samples, new_versions):
         expected["source_after"]["version"] = request["after_version"]
     requests = []
     recorded_billing = set()
+    billing_headers = []
+    raw_bodies = []
 
     class MockAPI(BaseHTTPRequestHandler):
         def do_POST(self):
             operation = self.headers["Idempotency-Key"]
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            raw_body = self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.loads(raw_body)
+            raw_bodies.append(raw_body)
+            billing_headers.append(self.headers.get_all("X-Atomno-Billing-Source", []))
             requests.append((self.path, self.headers["X-API-Key"], operation, body))
             if self.headers["X-API-Key"] == TEST_KEY:
                 recorded_billing.add(operation)
@@ -168,6 +173,9 @@ async def test_real_client_over_stdio(samples, new_versions):
                 assert tools[TOOL].outputSchema is not None
                 assert tools[TOOL].inputSchema["properties"]["request"]["description"]
                 assert tools[TOOL].inputSchema["properties"]["idempotency_key"]["description"]
+                query_schema = tools[TOOL].inputSchema
+                assert query_schema["properties"]["billing_source"]["description"]
+                assert "billing_source" not in query_schema["required"]
                 contract_schema = tools["describe_contract"].outputSchema
                 assert contract_schema is not None
                 assert contract_schema["additionalProperties"] is False
@@ -182,8 +190,16 @@ async def test_real_client_over_stdio(samples, new_versions):
                 if positive:
                     bad = await session.call_tool(TOOL, {"request": {}})
                     assert bad.isError and not requests
+                    invalid = await session.call_tool(
+                        TOOL, {"request": request, "billing_source": "subscription"}
+                    )
+                    assert invalid.isError and not requests
                     operation = str(uuid4())
-                    args = {"request": request, "idempotency_key": operation}
+                    args = {
+                        "request": request,
+                        "idempotency_key": operation,
+                        "billing_source": "package",
+                    }
                     first = await session.call_tool(TOOL, args)
                     replay = await session.call_tool(TOOL, args)
                     fresh = await session.call_tool(TOOL, {"request": request})
@@ -191,12 +207,18 @@ async def test_real_client_over_stdio(samples, new_versions):
                     assert not replay.isError and replay.structuredContent == expected
                     assert not fresh.isError and fresh.structuredContent == expected
                     assert requests[:2] == [(PATH, TEST_KEY, operation, request)] * 2
+                    assert billing_headers == [["package"], ["package"], []]
+                    assert raw_bodies[0] == raw_bodies[1] == raw_bodies[2]
                     assert requests[2][:2] == (PATH, TEST_KEY)
                     assert requests[2][2] != operation and UUID(requests[2][2]).version == 4
                     assert recorded_billing == {operation, requests[2][2]}
                 else:
-                    denied = await session.call_tool(TOOL, {"request": request})
-                    assert denied.isError
+                    before = len(requests)
+                    denied = await session.call_tool(
+                        TOOL, {"request": request, "billing_source": "package"}
+                    )
+                    assert denied.isError and len(requests) == before + 1
+                    assert billing_headers[-1] == ["package"]
                     message = denied.content[0].text
                     assert "HTTP 403 product_not_included" in message
                     assert api_key not in message
