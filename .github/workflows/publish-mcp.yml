@@ -3,42 +3,92 @@ name: Publish to MCP Registry
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published tag to verify (read-only)
+        required: true
+        type: string
 
 permissions:
-  id-token: write
   contents: read
 
+concurrency:
+  group: mcp-registry-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
 jobs:
-  publish:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      decision: ${{ steps.registry.outputs.decision }}
+      manifest_sha: ${{ steps.registry.outputs.manifest_sha }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Verify release version
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test release guard
+        run: python3 .github/scripts/registry-preflight.py test
+      - name: Read and compare exact Registry version (public GET)
+        id: registry
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: |
-          version=$(jq -er '.version' server.json)
-          [ "$RELEASE_TAG" = "v$version" ]
-          [ "$(jq -er '.packages[0].version' server.json)" = "$version" ]
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: python3 .github/scripts/registry-preflight.py prepare
 
-      - name: Install mcp-publisher
+  publish:
+    needs: verify
+    if: github.event_name == 'release' && needs.verify.outputs.decision == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      EXPECTED_MANIFEST_SHA: ${{ needs.verify.outputs.manifest_sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the release commit and refresh Registry state
+        id: refresh
+        run: python3 .github/scripts/registry-preflight.py prepare
+      - name: Install pinned official mcp-publisher
+        if: steps.refresh.outputs.decision == 'publish'
+        shell: bash
+        working-directory: ${{ runner.temp }}/atomno-mcp-registry
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
-
-      - name: Authenticate through GitHub OIDC
+          set -euo pipefail
+          source=https://github.com/modelcontextprotocol/registry/releases/download/v1.8.24
+          archive=mcp-publisher_linux_amd64.tar.gz
+          checksums=registry_1.8.24_checksums.txt
+          sha=6755b59d59dd0504b130b5d77bbbd7f21ba00f403d6cad035d478b64548a5bad
+          curl --fail --silent --show-error --location --proto '=https' --max-time 30 --max-filesize 200000 "$source/$checksums" -o "$checksums"
+          printf '%s  %s\n' 5b564b6c42e66790b29b18fcceb52cea4fb951ad8788a645b9b93d4b34108b5f "$checksums" | sha256sum --strict -c
+          grep -Fx "$sha  $archive" "$checksums" >publisher.sha256
+          curl --fail --silent --show-error --location --proto '=https' --max-time 45 --max-filesize 50000000 "$source/$archive" -o "$archive"
+          sha256sum --strict -c publisher.sha256
+          tar xzf "$archive" -- mcp-publisher
+      - name: Read exact Registry version before OIDC
+        if: steps.refresh.outputs.decision == 'publish'
+        id: authorization
+        run: python3 .github/scripts/registry-preflight.py before-auth
+      - name: Authenticate with GitHub OIDC
+        if: steps.authorization.outputs.decision == 'publish'
+        working-directory: ${{ runner.temp }}/atomno-mcp-registry
         run: ./mcp-publisher login github-oidc
-
-      - name: Publish to MCP Registry
+      - name: Read exact Registry version before publish
+        if: steps.authorization.outputs.decision == 'publish'
+        id: publication
+        run: python3 .github/scripts/registry-preflight.py before-auth
+      - name: Publish once and confirm exact public readback
+        if: steps.publication.outputs.decision == 'publish'
+        shell: bash
+        working-directory: ${{ runner.temp }}/atomno-mcp-registry
         run: |
-          rc=0
-          output=$(./mcp-publisher publish 2>&1) || rc=$?
-          printf '%s\n' "$output"
-          if [ "$rc" -eq 0 ]; then
-            exit 0
+          if ! ./mcp-publisher publish; then
+            echo 'Publisher returned an error; exact Registry readback is required.'
           fi
-          if printf '%s\n' "$output" | grep -qiE 'duplicate version|cannot publish duplicate'; then
-            echo "::notice title=Already published::This version is already in the MCP Registry"
-            exit 0
-          fi
-          exit "$rc"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/registry-preflight.py" confirm
